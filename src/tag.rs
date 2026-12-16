@@ -110,7 +110,7 @@ pub enum Value {
     Double([u8; 8]),
     Int(i64),
     Uint(u64),
-    SInt(i64),
+    Sint(i64),
     Bool(bool),
 }
 
@@ -138,7 +138,7 @@ impl Value {
                 uint_value: Some(v),
                 ..Default::default()
             },
-            SInt(v) => tile::Value {
+            Sint(v) => tile::Value {
                 sint_value: Some(v),
                 ..Default::default()
             },
@@ -175,7 +175,7 @@ impl From<i64> for Value {
         if v >= 0 {
             Value::Uint(v as u64)
         } else {
-            Value::SInt(v)
+            Value::Sint(v)
         }
     }
 }
@@ -184,7 +184,7 @@ impl From<i32> for Value {
         if v >= 0 {
             Value::Uint(v as u64)
         } else {
-            Value::SInt(v as i64)
+            Value::Sint(v as i64)
         }
     }
 }
@@ -219,7 +219,7 @@ impl Value {
         } else if let Some(u) = v.uint_value {
             Some(Value::Uint(u))
         } else if let Some(s) = v.sint_value {
-            Some(Value::SInt(s))
+            Some(Value::Sint(s))
         } else if let Some(b) = v.bool_value {
             Some(Value::Bool(b))
         } else {
@@ -414,7 +414,7 @@ mod test {
     fn test_tags_decoder_roundtrip() {
         let mut encoder = TagEncoder::new();
         encoder.add("uint", Value::Uint(10));
-        encoder.add("sint", Value::SInt(-10));
+        encoder.add("sint", Value::Sint(-10));
         encoder.add("int", Value::Int(10));
         encoder.add("string", Value::String("test".to_string()));
         encoder.add("float", 10.5f32);
@@ -429,7 +429,7 @@ mod test {
 
         assert_eq!(decoded.len(), 7);
         assert_eq!(decoded[0], ("uint", Value::Uint(10)));
-        assert_eq!(decoded[1], ("sint", Value::SInt(-10)));
+        assert_eq!(decoded[1], ("sint", Value::Sint(-10)));
         assert_eq!(decoded[2], ("int", Value::Int(10)));
         assert_eq!(decoded[3], ("string", Value::String("test".to_string())));
         assert_eq!(decoded[4], ("float", Value::Float(10.5f32.to_ne_bytes())));

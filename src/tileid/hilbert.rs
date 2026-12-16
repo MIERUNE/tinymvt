@@ -1,17 +1,19 @@
 //! Tile ID based on Hilbert curve (compliant with PMTiles)
 
+use crate::TileZXY;
+
 /// Decode a tile ID at zoom 0 through 31.
 ///
 /// # Panics
 /// Panics for IDs beyond zoom 31. Use [checked_hilbert_to_zxy] for untrusted IDs.
 #[inline]
-pub fn hilbert_to_zxy(id: u64) -> (u8, u32, u32) {
+pub fn hilbert_to_zxy(id: u64) -> TileZXY {
     checked_hilbert_to_zxy(id).expect("tile ID exceeds zoom 31")
 }
 
 /// Decode a tile ID, returning `None` for IDs beyond zoom 31.
 #[inline]
-pub fn checked_hilbert_to_zxy(id: u64) -> Option<(u8, u32, u32)> {
+pub fn checked_hilbert_to_zxy(id: u64) -> Option<TileZXY> {
     // Zoom 32 starts at (4^32 - 1) / 3.
     if id >= u64::MAX / 3 {
         return None;

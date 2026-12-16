@@ -123,7 +123,7 @@ fn format_value(value: &tinymvt::tag::Value) -> String {
         Value::Double(bytes) => format!("{}", f64::from_ne_bytes(*bytes)),
         Value::Int(i) => format!("{}", i),
         Value::Uint(u) => format!("{}", u),
-        Value::SInt(s) => format!("{}", s),
+        Value::Sint(s) => format!("{}", s),
         Value::Bool(b) => format!("{}", b),
     }
 }

@@ -65,7 +65,7 @@ fn make_tile() {
                 .unwrap();
 
             tags_enc.add("uint", Value::Uint(10));
-            tags_enc.add("sint", Value::SInt(-10));
+            tags_enc.add("sint", Value::Sint(-10));
             tags_enc.add("int", Value::Int(10));
             tags_enc.add("string", Value::String("string".to_string()));
             tags_enc.add("float", 10.5f32);

@@ -1,6 +1,6 @@
 # tinymvt-rs
 
-[![codecov](https://codecov.io/gh/ciscorn/tinymvt/graph/badge.svg?token=HSPd9MRmxC)](https://codecov.io/gh/ciscorn/tinymvt)
+[![codecov](https://codecov.io/gh/MIERUNE/tinymvt/graph/badge.svg?token=HSPd9MRmxC)](https://codecov.io/gh/MIERUNE/tinymvt)
 ![Crates.io Version](https://img.shields.io/crates/v/tinymvt)
 
 `tinymvt` reads and writes Mapbox Vector Tiles (MVT) in Rust.

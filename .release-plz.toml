@@ -1,0 +1,3 @@
+[workspace]
+# Only publish after merging a release PR. Ordinary pushes prepare the next PR.
+release_always = false

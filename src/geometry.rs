@@ -1,4 +1,4 @@
-//! Geometry encoder for MVT.
+//! Geometry encoding and decoding for MVT command words.
 
 const GEOM_COMMAND_MOVE_TO: u32 = 1;
 const GEOM_COMMAND_LINE_TO: u32 = 2;
@@ -7,120 +7,168 @@ const GEOM_COMMAND_CLOSE_PATH: u32 = 7;
 const GEOM_COMMAND_MOVE_TO_WITH_COUNT1: u32 = 1 << 3 | GEOM_COMMAND_MOVE_TO;
 const GEOM_COMMAND_CLOSE_PATH_WITH_COUNT1: u32 = 1 << 3 | GEOM_COMMAND_CLOSE_PATH;
 
-/// Utility for encoding MVT geometries.
+use crate::codec::{Error, GeometryType};
+
+/// Command buffer for one feature. Use [`Self::clear`] between features.
+/// Failed additions leave both the cursor and previous commands unchanged.
+#[derive(Default)]
 pub struct GeometryEncoder {
     buf: Vec<u32>,
-    prev_x: i32,
-    prev_y: i32,
+    cursor: [i32; 2],
 }
 
 impl GeometryEncoder {
-    #[inline]
     pub fn new() -> Self {
-        // TODO: with_capacity?
+        Self::default()
+    }
+    /// Reserve space for command words, including coordinate deltas.
+    pub fn with_capacity(words: usize) -> Self {
         Self {
-            buf: Vec::new(),
-            prev_x: 0,
-            prev_y: 0,
+            buf: Vec::with_capacity(words),
+            cursor: [0; 2],
         }
     }
-
-    /// Consumes the encoder and returns the encoded geometry.
-    #[inline]
+    /// Reset the feature cursor and reuse the allocation.
+    pub fn clear(&mut self) {
+        self.buf.clear();
+        self.cursor = [0; 2];
+    }
+    /// Borrow the command words until the next edit.
+    pub fn as_slice(&self) -> &[u32] {
+        &self.buf
+    }
     pub fn into_vec(self) -> Vec<u32> {
         self.buf
     }
 
-    /// Adds points.
-    pub fn add_points(&mut self, iterable: impl IntoIterator<Item = [i32; 2]>) {
-        let mut iter = iterable.into_iter();
-        let Some([first_x, first_y]) = iter.next() else {
-            return;
-        };
-        let dx = first_x - self.prev_x;
-        let dy = first_y - self.prev_y;
-        (self.prev_x, self.prev_y) = (first_x, first_y);
-
-        // move to
-        let moveto_cmd_pos = self.buf.len();
-        self.buf
-            .extend([GEOM_COMMAND_MOVE_TO_WITH_COUNT1, zigzag(dx), zigzag(dy)]);
-
-        let mut count = 1;
-        for [x, y] in iter {
-            let dx = x - self.prev_x;
-            let dy = y - self.prev_y;
-            (self.prev_x, self.prev_y) = (x, y);
-            if dx != 0 || dy != 0 {
-                self.buf.extend([zigzag(dx), zigzag(dy)]);
-                count += 1;
+    /// Append a group of points, preserving coincident points. An empty group is ignored.
+    pub fn add_points(&mut self, points: impl IntoIterator<Item = [i32; 2]>) -> Result<(), Error> {
+        self.add(GeometryType::Point, points)
+    }
+    /// Append a line, repeating its sole vertex if simplification collapsed it.
+    pub fn add_line_string(
+        &mut self,
+        points: impl IntoIterator<Item = [i32; 2]>,
+    ) -> Result<(), Error> {
+        self.add(GeometryType::LineString, points)
+    }
+    /// Append a ring, accepting either open or closed input. Nonempty rings
+    /// require at least three vertices after removing adjacent duplicates and
+    /// the closing vertex. Winding and topology are the caller's responsibility.
+    pub fn add_ring(&mut self, points: impl IntoIterator<Item = [i32; 2]>) -> Result<(), Error> {
+        self.add(GeometryType::Polygon, points)
+    }
+    fn add(
+        &mut self,
+        kind: GeometryType,
+        points: impl IntoIterator<Item = [i32; 2]>,
+    ) -> Result<(), Error> {
+        let start = self.buf.len();
+        match encode_path(&mut self.buf, self.cursor, kind, points) {
+            Ok(next) => {
+                self.cursor = next;
+                Ok(())
             }
-        }
-
-        // set length
-        self.buf[moveto_cmd_pos] = GEOM_COMMAND_MOVE_TO | count << 3;
-    }
-
-    /// Adds a line string.
-    pub fn add_linestring(&mut self, iterable: impl IntoIterator<Item = [i32; 2]>) {
-        self.add_path(iterable, false)
-    }
-
-    /// Adds a polygon ring.
-    ///
-    /// A polygon consists of one exterior ring (clockwise) and optionally one or more interior rings (counter-clockwise).
-    pub fn add_ring(&mut self, iterable: impl IntoIterator<Item = [i32; 2]>) {
-        self.add_path(iterable, true)
-    }
-
-    /// Adds a path (line string or polygon ring).
-    fn add_path(&mut self, iterable: impl IntoIterator<Item = [i32; 2]>, close: bool) {
-        let mut iter = iterable.into_iter();
-        let Some([first_x, first_y]) = iter.next() else {
-            return;
-        };
-        let dx = first_x - self.prev_x;
-        let dy = first_y - self.prev_y;
-        (self.prev_x, self.prev_y) = (first_x, first_y);
-
-        // move to
-        self.buf
-            .extend([GEOM_COMMAND_MOVE_TO_WITH_COUNT1, zigzag(dx), zigzag(dy)]);
-
-        // line to
-        let lineto_cmd_pos = self.buf.len();
-        self.buf.push(GEOM_COMMAND_LINE_TO); // length will be set later
-        let mut count = 0;
-        for [x, y] in iter {
-            let dx = x - self.prev_x;
-            let dy = y - self.prev_y;
-            (self.prev_x, self.prev_y) = (x, y);
-            // avoid zero-length segments, in low zoom levels this can happen frequently
-            if dx != 0 || dy != 0 {
-                self.buf.extend([zigzag(dx), zigzag(dy)]);
-                count += 1;
+            Err(err) => {
+                self.buf.truncate(start);
+                Err(err)
             }
-        }
-        // if line string has only one point (due to simplification), repeat it
-        if count == 0 {
-            self.buf.extend([0, 0]);
-            count += 1;
-        }
-
-        // set length
-        self.buf[lineto_cmd_pos] = GEOM_COMMAND_LINE_TO | count << 3;
-
-        if close {
-            // close path
-            self.buf.push(GEOM_COMMAND_CLOSE_PATH_WITH_COUNT1);
         }
     }
 }
 
-impl Default for GeometryEncoder {
-    fn default() -> Self {
-        Self::new()
+// A count is known only after duplicate removal. Word and byte buffers
+// backfill that command in their respective representations.
+pub(crate) trait Commands {
+    fn position(&self) -> usize;
+    fn word(&mut self, word: u32);
+    fn set_command(&mut self, pos: usize, command: u32);
+}
+impl Commands for Vec<u32> {
+    fn position(&self) -> usize {
+        self.len()
     }
+    fn word(&mut self, v: u32) {
+        self.push(v)
+    }
+    fn set_command(&mut self, pos: usize, v: u32) {
+        self[pos] = v;
+    }
+}
+
+pub(crate) fn encode_path(
+    out: &mut impl Commands,
+    mut cursor: [i32; 2],
+    kind: GeometryType,
+    points: impl IntoIterator<Item = [i32; 2]>,
+) -> Result<[i32; 2], Error> {
+    let mut iter = points.into_iter();
+    let Some(first) = iter.next() else {
+        return Ok(cursor);
+    };
+    let is_points = kind == GeometryType::Point;
+    let ring = kind == GeometryType::Polygon;
+    let mut pos = out.position();
+    out.word(GEOM_COMMAND_MOVE_TO_WITH_COUNT1);
+    delta(out, cursor, first)?;
+    cursor = first;
+    let mut count = u32::from(is_points);
+    if !is_points {
+        pos = out.position();
+        out.word(GEOM_COMMAND_LINE_TO);
+    }
+    // Delay a return to the origin until a subsequent vertex proves it
+    // is internal. ClosePath itself does not move the delta cursor.
+    let mut pending = false;
+    for p in iter {
+        if ring && p == first {
+            pending = cursor != first;
+            continue;
+        }
+        if pending {
+            delta(out, cursor, first)?;
+            cursor = first;
+            count += 1;
+            pending = false;
+        }
+        if !is_points && p == cursor {
+            continue;
+        }
+        delta(out, cursor, p)?;
+        cursor = p;
+        count += 1;
+        if count > u32::MAX >> 3 {
+            return Err(Error::Geometry);
+        }
+    }
+    if ring {
+        if count < 2 {
+            return Err(Error::Geometry);
+        }
+        out.word(GEOM_COMMAND_CLOSE_PATH_WITH_COUNT1);
+    } else if count == 0 {
+        out.word(0);
+        out.word(0);
+        count = 1;
+    }
+    let op = if is_points {
+        GEOM_COMMAND_MOVE_TO
+    } else {
+        GEOM_COMMAND_LINE_TO
+    };
+    out.set_command(pos, (count << 3) | op);
+    Ok(cursor)
+}
+
+#[inline]
+fn delta(out: &mut impl Commands, prev: [i32; 2], p: [i32; 2]) -> Result<(), Error> {
+    for axis in 0..2 {
+        let value = p[axis]
+            .checked_sub(prev[axis])
+            .ok_or(Error::CoordinateOverflow)?;
+        out.word(zigzag(value));
+    }
+    Ok(())
 }
 
 /// Decoded geometry types from MVT.
@@ -137,205 +185,45 @@ pub enum DecodedGeometry {
 /// Alias for DecodedGeometry for convenience.
 pub type Geometry = DecodedGeometry;
 
-/// Utility for decoding MVT geometries.
+/// Decode an entire feature from unpacked MVT command words.
+/// Each call starts at the origin and validates the same commands as
+/// [`GeometryRef`](crate::codec::GeometryRef). Empty input is invalid.
 pub struct GeometryDecoder<'a> {
     buf: &'a [u32],
-    pos: usize,
-    cursor_x: i32,
-    cursor_y: i32,
 }
 
 impl<'a> GeometryDecoder<'a> {
-    /// Creates a new decoder for the given geometry buffer.
+    /// Borrow one feature's geometry field.
     pub fn new(buf: &'a [u32]) -> Self {
-        Self {
-            buf,
-            pos: 0,
-            cursor_x: 0,
-            cursor_y: 0,
-        }
+        Self { buf }
     }
 
-    /// Decodes points from the geometry buffer.
-    pub fn decode_points(&mut self) -> Result<Vec<[i32; 2]>, String> {
-        let mut points = Vec::new();
-
-        while self.pos < self.buf.len() {
-            let cmd_int = self.buf[self.pos];
-            self.pos += 1;
-
-            let cmd = cmd_int & 0x7;
-            let count = (cmd_int >> 3) as usize;
-
-            match cmd {
-                GEOM_COMMAND_MOVE_TO => {
-                    for _ in 0..count {
-                        let coord = self.read_coord()?;
-                        points.push(coord);
-                    }
-                }
-                _ => {
-                    return Err(format!("Unexpected command {} in point geometry", cmd));
-                }
-            }
-        }
-
-        Ok(points)
+    /// Decode points in wire order.
+    pub fn decode_points(&self) -> Result<Vec<[i32; 2]>, Error> {
+        GeometryType::decode_point_words(self.buf)
     }
 
-    /// Decodes linestrings from the geometry buffer.
-    pub fn decode_linestrings(&mut self) -> Result<Vec<Vec<[i32; 2]>>, String> {
-        let mut linestrings = Vec::new();
-
-        while self.pos < self.buf.len() {
-            let mut linestring = Vec::new();
-
-            // MoveTo command
-            let cmd_int = self.buf[self.pos];
-            self.pos += 1;
-
-            let cmd = cmd_int & 0x7;
-            let count = (cmd_int >> 3) as usize;
-
-            if cmd != GEOM_COMMAND_MOVE_TO {
-                return Err(format!("Expected MoveTo command, got {}", cmd));
-            }
-
-            if count != 1 {
-                return Err(format!(
-                    "MoveTo count must be 1 for linestrings, got {}",
-                    count
-                ));
-            }
-
-            let coord = self.read_coord()?;
-            linestring.push(coord);
-
-            // LineTo command
-            if self.pos >= self.buf.len() {
-                return Err("Unexpected end of buffer after MoveTo".to_string());
-            }
-
-            let cmd_int = self.buf[self.pos];
-            self.pos += 1;
-
-            let cmd = cmd_int & 0x7;
-            let count = (cmd_int >> 3) as usize;
-
-            if cmd != GEOM_COMMAND_LINE_TO {
-                return Err(format!("Expected LineTo command, got {}", cmd));
-            }
-
-            for _ in 0..count {
-                let coord = self.read_coord()?;
-                linestring.push(coord);
-            }
-
-            linestrings.push(linestring);
-        }
-
-        Ok(linestrings)
+    /// Decode all line strings in wire order.
+    pub fn decode_line_strings(&self) -> Result<Vec<Vec<[i32; 2]>>, Error> {
+        GeometryType::LineString.decode_path_words(self.buf)
     }
 
-    /// Decodes polygons from the geometry buffer.
-    pub fn decode_polygons(&mut self) -> Result<Vec<Vec<Vec<[i32; 2]>>>, String> {
-        let mut polygons: Vec<Vec<Vec<[i32; 2]>>> = Vec::new();
-        let mut current_polygon: Vec<Vec<[i32; 2]>> = Vec::new();
-
-        while self.pos < self.buf.len() {
-            let mut ring = Vec::new();
-
-            // MoveTo command
-            let cmd_int = self.buf[self.pos];
-            self.pos += 1;
-
-            let cmd = cmd_int & 0x7;
-            let count = (cmd_int >> 3) as usize;
-
-            if cmd != GEOM_COMMAND_MOVE_TO {
-                return Err(format!("Expected MoveTo command, got {}", cmd));
+    /// Group rings by winding, omitting the implicit closing vertex.
+    /// This does not validate polygon topology.
+    pub fn decode_polygons(&self) -> Result<Vec<Vec<Vec<[i32; 2]>>>, Error> {
+        let mut polygons = Vec::new();
+        let mut current = Vec::new();
+        for mut ring in GeometryType::Polygon.decode_path_words(self.buf)? {
+            ring.pop();
+            if !current.is_empty() && calculate_signed_area(&ring) > 0.0 {
+                polygons.push(core::mem::take(&mut current));
             }
-
-            if count != 1 {
-                return Err(format!(
-                    "MoveTo count must be 1 for polygons, got {}",
-                    count
-                ));
-            }
-
-            let coord = self.read_coord()?;
-            ring.push(coord);
-
-            // LineTo command
-            if self.pos >= self.buf.len() {
-                return Err("Unexpected end of buffer after MoveTo".to_string());
-            }
-
-            let cmd_int = self.buf[self.pos];
-            self.pos += 1;
-
-            let cmd = cmd_int & 0x7;
-            let count = (cmd_int >> 3) as usize;
-
-            if cmd != GEOM_COMMAND_LINE_TO {
-                return Err(format!("Expected LineTo command, got {}", cmd));
-            }
-
-            for _ in 0..count {
-                let coord = self.read_coord()?;
-                ring.push(coord);
-            }
-
-            // ClosePath command
-            if self.pos >= self.buf.len() {
-                return Err("Unexpected end of buffer after LineTo".to_string());
-            }
-
-            let cmd_int = self.buf[self.pos];
-            self.pos += 1;
-
-            let cmd = cmd_int & 0x7;
-
-            if cmd != GEOM_COMMAND_CLOSE_PATH {
-                return Err(format!("Expected ClosePath command, got {}", cmd));
-            }
-
-            // Calculate signed area to determine if this is an exterior or interior ring
-            // MVT spec: exterior rings are clockwise (positive area), interior rings are counter-clockwise (negative area)
-            let signed_area = calculate_signed_area(&ring);
-            let is_exterior = signed_area > 0.0;
-
-            // If this is an exterior ring and we already have rings, finalize the current polygon
-            if is_exterior && !current_polygon.is_empty() {
-                polygons.push(current_polygon);
-                current_polygon = Vec::new();
-            }
-
-            current_polygon.push(ring);
+            current.push(ring);
         }
-
-        // Finalize any remaining polygon
-        if !current_polygon.is_empty() {
-            polygons.push(current_polygon);
+        if !current.is_empty() {
+            polygons.push(current);
         }
-
         Ok(polygons)
-    }
-
-    /// Reads a coordinate pair from the buffer.
-    fn read_coord(&mut self) -> Result<[i32; 2], String> {
-        if self.pos + 1 >= self.buf.len() {
-            return Err("Unexpected end of buffer while reading coordinates".to_string());
-        }
-
-        let dx = unzigzag(self.buf[self.pos]);
-        let dy = unzigzag(self.buf[self.pos + 1]);
-        self.pos += 2;
-
-        self.cursor_x += dx;
-        self.cursor_y += dy;
-
-        Ok([self.cursor_x, self.cursor_y])
     }
 }
 
@@ -346,11 +234,11 @@ fn calculate_signed_area(ring: &[[i32; 2]]) -> f64 {
         return 0.0;
     }
 
-    let mut area = 0i64;
+    let mut area = 0i128;
     for i in 0..ring.len() {
         let j = (i + 1) % ring.len();
-        area += ring[i][0] as i64 * ring[j][1] as i64;
-        area -= ring[j][0] as i64 * ring[i][1] as i64;
+        area += ring[i][0] as i128 * ring[j][1] as i128;
+        area -= ring[j][0] as i128 * ring[i][1] as i128;
     }
     area as f64 / 2.0
 }
@@ -365,7 +253,7 @@ fn zigzag(v: i32) -> u32 {
 
 /// zig-zag decoding
 #[inline]
-fn unzigzag(v: u32) -> i32 {
+pub(crate) fn unzigzag(v: u32) -> i32 {
     ((v >> 1) as i32) ^ (-((v & 1) as i32))
 }
 
@@ -388,7 +276,7 @@ mod tests {
     fn test_linestring_with_two_vertices() {
         // Test that linestrings with exactly 2 vertices work correctly
         let mut encoder = GeometryEncoder::new();
-        encoder.add_linestring([[0, 0], [10, 10]]);
+        encoder.add_line_string([[0, 0], [10, 10]]).unwrap();
         let geometry = encoder.into_vec();
 
         // Expected: MoveTo(1) + coords(2) + LineTo(1) + coords(2)
@@ -406,7 +294,7 @@ mod tests {
         // Test that duplicate consecutive points are filtered out
         // This simulates what happens at low zoom levels
         let mut encoder = GeometryEncoder::new();
-        encoder.add_linestring([[0, 0], [0, 0], [0, 0]]);
+        encoder.add_line_string([[0, 0], [0, 0], [0, 0]]).unwrap();
         let geometry = encoder.into_vec();
 
         // Expected: MoveTo(1) + coords(2) + LineTo(1) + coords(2) [zero-length segment]
@@ -439,12 +327,12 @@ mod tests {
     fn test_decode_points() {
         // Encode points
         let mut encoder = GeometryEncoder::new();
-        let points = [[10, 20], [30, 40], [50, 60]];
-        encoder.add_points(points);
+        let points = [[10, 20], [10, 20], [30, 40], [50, 60]];
+        encoder.add_points(points).unwrap();
         let geometry = encoder.into_vec();
 
         // Decode points
-        let mut decoder = GeometryDecoder::new(&geometry);
+        let decoder = GeometryDecoder::new(&geometry);
         let decoded = decoder.decode_points().unwrap();
 
         assert_eq!(decoded, points);
@@ -455,12 +343,12 @@ mod tests {
         // Encode a linestring
         let mut encoder = GeometryEncoder::new();
         let linestring = [[0, 0], [10, 10], [20, 20]];
-        encoder.add_linestring(linestring);
+        encoder.add_line_string(linestring).unwrap();
         let geometry = encoder.into_vec();
 
         // Decode linestring
-        let mut decoder = GeometryDecoder::new(&geometry);
-        let decoded = decoder.decode_linestrings().unwrap();
+        let decoder = GeometryDecoder::new(&geometry);
+        let decoded = decoder.decode_line_strings().unwrap();
 
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0], linestring);
@@ -472,13 +360,13 @@ mod tests {
         let mut encoder = GeometryEncoder::new();
         let ls1 = [[0, 0], [10, 10]];
         let ls2 = [[100, 100], [110, 110], [120, 120]];
-        encoder.add_linestring(ls1);
-        encoder.add_linestring(ls2);
+        encoder.add_line_string(ls1).unwrap();
+        encoder.add_line_string(ls2).unwrap();
         let geometry = encoder.into_vec();
 
         // Decode linestrings
-        let mut decoder = GeometryDecoder::new(&geometry);
-        let decoded = decoder.decode_linestrings().unwrap();
+        let decoder = GeometryDecoder::new(&geometry);
+        let decoded = decoder.decode_line_strings().unwrap();
 
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0], ls1);
@@ -490,11 +378,11 @@ mod tests {
         // Encode a simple polygon (exterior ring only)
         let mut encoder = GeometryEncoder::new();
         let ring = [[0, 0], [100, 0], [100, 100], [0, 100]];
-        encoder.add_ring(ring);
+        encoder.add_ring(ring).unwrap();
         let geometry = encoder.into_vec();
 
         // Decode polygon
-        let mut decoder = GeometryDecoder::new(&geometry);
+        let decoder = GeometryDecoder::new(&geometry);
         let decoded = decoder.decode_polygons().unwrap();
 
         assert_eq!(decoded.len(), 1);
@@ -510,13 +398,13 @@ mod tests {
         let exterior = [[0, 0], [100, 0], [100, 100], [0, 100]]; // clockwise
         let hole1 = [[10, 10], [10, 20], [20, 20], [20, 10]]; // counter-clockwise
         let hole2 = [[30, 30], [30, 40], [40, 40], [40, 30]]; // counter-clockwise
-        encoder.add_ring(exterior);
-        encoder.add_ring(hole1);
-        encoder.add_ring(hole2);
+        encoder.add_ring(exterior).unwrap();
+        encoder.add_ring(hole1).unwrap();
+        encoder.add_ring(hole2).unwrap();
         let geometry = encoder.into_vec();
 
         // Decode polygon
-        let mut decoder = GeometryDecoder::new(&geometry);
+        let decoder = GeometryDecoder::new(&geometry);
         let decoded = decoder.decode_polygons().unwrap();
 
         assert_eq!(decoded.len(), 1);
@@ -534,17 +422,17 @@ mod tests {
         // First polygon with hole
         let poly1_ring1 = [[0, 0], [50, 0], [50, 50], [0, 50]]; // clockwise exterior
         let poly1_ring2 = [[10, 10], [10, 20], [20, 20], [20, 10]]; // counter-clockwise hole
-        encoder.add_ring(poly1_ring1);
-        encoder.add_ring(poly1_ring2);
+        encoder.add_ring(poly1_ring1).unwrap();
+        encoder.add_ring(poly1_ring2).unwrap();
 
         // Second polygon (simple)
         let poly2_ring1 = [[100, 100], [150, 100], [150, 150], [100, 150]]; // clockwise exterior
-        encoder.add_ring(poly2_ring1);
+        encoder.add_ring(poly2_ring1).unwrap();
 
         let geometry = encoder.into_vec();
 
         // Decode polygons
-        let mut decoder = GeometryDecoder::new(&geometry);
+        let decoder = GeometryDecoder::new(&geometry);
         let decoded = decoder.decode_polygons().unwrap();
 
         // With proper signed area detection, we should get 2 separate polygons

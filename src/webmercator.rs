@@ -52,14 +52,26 @@ pub fn web_mercator_meters_to_lnglat(mx: f64, my: f64) -> (f64, f64) {
 /// Calculates the tile coordinates (z, x, y) from the zoom level and Web Mercator coordinates (mx, my).
 ///
 /// The range of (mx, my) is [0.0, 0.0]-[1.0, 1.0] (same as Mapbox/MapLibre API)
+/// The upper edge (normalized coordinate 1.0) maps to `2^z`, without clamping.
+///
+/// # Panics
+/// Panics for zoom levels above 31.
 #[inline]
 pub fn web_mercator_to_zxy(z: u8, mx: f64, my: f64) -> TileZXY {
-    let x = (mx * (1 << z) as f64) as u32;
-    let y = (my * (1 << z) as f64) as u32;
+    let scale = f64::from(
+        1u32.checked_shl(u32::from(z))
+            .expect("zoom must be in 0..=31"),
+    );
+    let x = (mx * scale) as u32;
+    let y = (my * scale) as u32;
     (z, x, y)
 }
 
 /// Calculates the tile coordinates (z, x, y) from the zoom level and geographic coordinates (lng, lat).
+/// The upper edge (normalized coordinate 1.0) maps to `2^z`, without clamping.
+///
+/// # Panics
+/// Panics for zoom levels above 31.
 #[inline]
 pub fn lnglat_to_zxy(z: u8, lng: f64, lat: f64) -> TileZXY {
     let (mx, my) = lnglat_to_web_mercator(lng, lat);
@@ -150,4 +162,15 @@ mod tests {
         assert_eq!(web_mercator_to_zxy(13, 0.5, 1.), (13, 1 << 12, 1 << 13));
         assert_eq!(web_mercator_to_zxy(13, 1., 0.5), (13, 1 << 13, 1 << 12));
     }
+}
+
+#[test]
+fn zoom_31_keeps_unsigned_scale() {
+    assert_eq!(web_mercator_to_zxy(31, 0.5, 1.), (31, 1 << 30, 1 << 31));
+    assert_eq!(lnglat_to_zxy(31, 0., 0.), (31, 1 << 30, 1 << 30));
+}
+#[test]
+#[should_panic(expected = "zoom must be in 0..=31")]
+fn rejects_unrepresentable_upper_edge() {
+    web_mercator_to_zxy(32, 0., 0.);
 }

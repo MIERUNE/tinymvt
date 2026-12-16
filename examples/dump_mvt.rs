@@ -1,11 +1,10 @@
 use std::env;
 use std::fs;
 
-use prost::Message;
 use std::convert::TryFrom;
 use tinymvt::geometry::GeometryDecoder;
-use tinymvt::tag::TagsDecoder;
-use tinymvt::vector_tile::{tile::GeomType, Tile};
+use tinymvt::tag::TagDecoder;
+use tinymvt::vector_tile::{Tile, tile::GeometryType};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -29,15 +28,18 @@ fn main() {
         println!("layer.keys={}", layer.keys.len());
         println!("layer.values={}", layer.values.len());
 
-        let tags_decoder = TagsDecoder::new(&layer.keys, &layer.values);
+        let tags_decoder = TagDecoder::new(&layer.keys, &layer.values);
 
         for feature in layer.features.iter() {
             if let Some(id) = feature.id {
                 println!("feature.id={}", id);
             }
 
-            let geom_type = feature.r#type.and_then(|t| GeomType::try_from(t).ok());
-            println!("feature.type={:?}", geom_type.unwrap_or(GeomType::Unknown));
+            let geom_type = feature.r#type.and_then(|t| GeometryType::try_from(t).ok());
+            println!(
+                "feature.type={:?}",
+                geom_type.unwrap_or(GeometryType::Unknown)
+            );
 
             if !feature.tags.is_empty() {
                 match tags_decoder.decode(&feature.tags) {
@@ -54,8 +56,8 @@ fn main() {
 
             if !feature.geometry.is_empty() {
                 match geom_type {
-                    Some(GeomType::Point) => {
-                        let mut decoder = GeometryDecoder::new(&feature.geometry);
+                    Some(GeometryType::Point) => {
+                        let decoder = GeometryDecoder::new(&feature.geometry);
                         match decoder.decode_points() {
                             Ok(points) => {
                                 for point in points.iter() {
@@ -65,9 +67,9 @@ fn main() {
                             Err(e) => println!("feature.geometry.error={}", e),
                         }
                     }
-                    Some(GeomType::Linestring) => {
-                        let mut decoder = GeometryDecoder::new(&feature.geometry);
-                        match decoder.decode_linestrings() {
+                    Some(GeometryType::LineString) => {
+                        let decoder = GeometryDecoder::new(&feature.geometry);
+                        match decoder.decode_line_strings() {
                             Ok(linestrings) => {
                                 for ls in linestrings.iter() {
                                     for vertex in ls.iter() {
@@ -81,8 +83,8 @@ fn main() {
                             Err(e) => println!("feature.geometry.error={}", e),
                         }
                     }
-                    Some(GeomType::Polygon) => {
-                        let mut decoder = GeometryDecoder::new(&feature.geometry);
+                    Some(GeometryType::Polygon) => {
+                        let decoder = GeometryDecoder::new(&feature.geometry);
                         match decoder.decode_polygons() {
                             Ok(polygons) => {
                                 for polygon in polygons.iter() {
